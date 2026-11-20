@@ -1,0 +1,19 @@
+# Binaries
+bin/
+*.exe
+*.out
+
+# Go build cache and test artifacts
+*.test
+*.prof
+coverage.out
+coverage.html
+
+# Fuzz corpus failures (keep intentional seeds, ignore crashers)
+/internal/codec/testdata/fuzz/
+
+# OS and editor noise
+.DS_Store
+.idea/
+.vscode/
+*.swp
