@@ -6,7 +6,7 @@ import (
 	"hash/crc32"
 	"math"
 
-	errors "github.com/sakkshm/keg/internal/err"
+	kegError "github.com/sakkshm/keg/internal/err"
 )
 
 type Header struct {
@@ -45,14 +45,14 @@ func (h *Header) decode(rec []byte) error {
 
 func (dr *DataRecord) Encode() ([]byte, error) {
 	if len(dr.Key) > math.MaxUint32 || len(dr.Value) > math.MaxUint32 {
-		return nil, errors.ErrRecordTooLarge
+		return nil, kegError.ErrRecordTooLarge
 	}
 
 	hdr := dr.Header
 	hdr.KeySize = uint32(len(dr.Key))
 	if dr.IsTombstone() {
 		if len(dr.Value) != 0 {
-			return nil, errors.ErrCorruptRecord
+			return nil, kegError.ErrCorruptRecord
 		}
 		hdr.ValSize = TombstoneValSize
 	} else {
@@ -88,11 +88,11 @@ func (dr *DataRecord) IsTombstone() bool {
 
 func (dr *DataRecord) Decode(rec []byte) (int, error) {
 	if len(rec) < HeaderSize {
-		return 0, errors.ErrRecordTooSmall
+		return 0, kegError.ErrRecordTooSmall
 	}
 
 	if err := dr.Header.decode(rec[:HeaderSize]); err != nil {
-		return 0, errors.ErrCorruptRecord
+		return 0, kegError.ErrCorruptRecord
 	}
 
 	var totalSize uint64
@@ -103,14 +103,14 @@ func (dr *DataRecord) Decode(rec []byte) (int, error) {
 	}
 
 	if uint64(len(rec)) < totalSize {
-		return 0, errors.ErrRecordTooSmall
+		return 0, kegError.ErrRecordTooSmall
 	}
 
 	expectedChecksum := binary.LittleEndian.Uint32(rec[0:ChecksumSize])
 	payloadChecksum := crc32.ChecksumIEEE(rec[ChecksumSize:totalSize])
 
 	if expectedChecksum != payloadChecksum {
-		return 0, errors.ErrChecksumMismatch
+		return 0, kegError.ErrChecksumMismatch
 	}
 
 	keyStart := uint64(HeaderSize)
@@ -124,7 +124,7 @@ func (dr *DataRecord) Decode(rec []byte) (int, error) {
 
 func (hr *HintRecord) Encode() ([]byte, error) {
 	if len(hr.Key) > math.MaxUint32 {
-		return nil, errors.ErrRecordTooLarge
+		return nil, kegError.ErrRecordTooLarge
 	}
 
 	hdr := hr.Header
@@ -154,27 +154,27 @@ func (hr *HintRecord) Encode() ([]byte, error) {
 func (hr *HintRecord) Decode(rec []byte) (int, error) {
 	minSize := uint64(HeaderSize + RecordPosnSize)
 	if uint64(len(rec)) < minSize {
-		return 0, errors.ErrRecordTooSmall
+		return 0, kegError.ErrRecordTooSmall
 	}
 
 	if err := hr.Header.decode(rec[:HeaderSize]); err != nil {
-		return 0, errors.ErrCorruptRecord
+		return 0, kegError.ErrCorruptRecord
 	}
 
 	if hr.Header.ValSize != 0 {
-		return 0, errors.ErrCorruptRecord
+		return 0, kegError.ErrCorruptRecord
 	}
 
 	totalSize := minSize + uint64(hr.Header.KeySize)
 	if uint64(len(rec)) < totalSize {
-		return 0, errors.ErrRecordTooSmall
+		return 0, kegError.ErrRecordTooSmall
 	}
 
 	expectedChecksum := binary.LittleEndian.Uint32(rec[0:ChecksumSize])
 	payloadChecksum := crc32.ChecksumIEEE(rec[ChecksumSize:totalSize])
 
 	if expectedChecksum != payloadChecksum {
-		return 0, errors.ErrChecksumMismatch
+		return 0, kegError.ErrChecksumMismatch
 	}
 
 	posnStart := uint64(HeaderSize)
