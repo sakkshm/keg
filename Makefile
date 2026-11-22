@@ -1,4 +1,4 @@
-.PHONY: build run test fmt fuzz bench
+.PHONY: build run test test-v fmt fuzz bench
 
 build:
 	go build -o bin/keg .
@@ -7,6 +7,9 @@ run:
 	go run .
 
 test:
+	go test ./...
+
+test-v:
 	go test -v ./...
 
 fuzz:

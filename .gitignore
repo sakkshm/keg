@@ -17,3 +17,6 @@ coverage.html
 .idea/
 .vscode/
 *.swp
+
+# Data dir
+data
