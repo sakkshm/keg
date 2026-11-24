@@ -14,5 +14,6 @@ var (
 	ErrLocked           = errors.New("storage: directory is locked by another process")
 	ErrImmutableSegment = errors.New("storage: segment is immutable")
 	ErrSegmentClosed    = errors.New("storage: segment is closed")
+	ErrSegmentNotFound  = errors.New("storage: segment not found")
 	ErrInvalidTruncate  = errors.New("storage: truncate target beyond file size")
 )

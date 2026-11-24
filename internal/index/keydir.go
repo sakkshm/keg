@@ -48,3 +48,14 @@ func (kd *KeyDir) Len() int {
 	}
 	return len(kd.entries)
 }
+
+func (kd *KeyDir) Keys() []string {
+	if kd == nil || kd.entries == nil {
+		return nil
+	}
+	keys := make([]string, 0, len(kd.entries))
+	for key := range kd.entries {
+		keys = append(keys, key)
+	}
+	return keys
+}

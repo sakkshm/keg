@@ -102,3 +102,40 @@ func TestKeyDirNilGuards(t *testing.T) {
 		t.Fatalf("zero Len after Delete = %d, want 0", got)
 	}
 }
+
+func TestKeyDirKeys(t *testing.T) {
+	kd := index.NewKeyDir()
+	kd.Put("a", index.KeyEntry{FileID: 1})
+	kd.Put("b", index.KeyEntry{FileID: 2})
+
+	keys := kd.Keys()
+	if len(keys) != 2 {
+		t.Fatalf("len(Keys) = %d, want 2", len(keys))
+	}
+	seen := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		seen[key] = true
+	}
+	for _, want := range []string{"a", "b"} {
+		if !seen[want] {
+			t.Fatalf("Keys missing %q, got %v", want, keys)
+		}
+	}
+
+	kd.Delete("a")
+	keys = kd.Keys()
+	if len(keys) != 1 || keys[0] != "b" {
+		t.Fatalf("Keys after Delete = %v, want [b]", keys)
+	}
+}
+
+func TestKeyDirKeysNil(t *testing.T) {
+	var nilKD *index.KeyDir
+	if got := nilKD.Keys(); got != nil {
+		t.Fatalf("nil Keys = %v, want nil", got)
+	}
+	var zeroKD index.KeyDir
+	if got := zeroKD.Keys(); got != nil {
+		t.Fatalf("zero Keys = %v, want nil", got)
+	}
+}

@@ -19,6 +19,7 @@ type Header struct {
 var (
 	HeaderSize              = binary.Size(Header{})
 	ChecksumSize            = binary.Size(Header{}.Checksum)
+	TimestampSize           = binary.Size(Header{}.Timestamp)
 	RecordPosnSize          = binary.Size(HintRecord{}.RecordPosn)
 	TombstoneValSize uint32 = math.MaxUint32
 )
