@@ -3,45 +3,52 @@ package main
 import (
 	"fmt"
 	"log"
-	"os"
 
-	"github.com/sakkshm/keg/internal/storage"
+	"github.com/sakkshm/keg/pkg/keg"
 )
 
 func main() {
-	dir := "data"
-	err := os.Mkdir(dir, 0o777)
+	db, err := keg.Open(keg.DefaultOptions())
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	seg, err := storage.OpenActiveSegment(dir, 1)
+	// pairs := []struct {
+	// 	key   string
+	// 	value string
+	// }{
+	// 	{"hello", "world"},
+	// 	{"language", "keg"},
+	// 	{"status", "ok"},
+	// }
+	// for _, pair := range pairs {
+	// 	if err := db.Put(pair.key, []byte(pair.value)); err != nil {
+	// 		log.Fatal(err)
+	// 	}
+	// }
+
+	keys, err := db.Keys()
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer seg.Close()
-
-	blobs := [][]byte{
-		[]byte("hello"),
-		[]byte("world"),
-		[]byte("keg"),
-	}
-
-	var positions []uint64
-	for _, b := range blobs {
-		pos, err := seg.Write(b)
+	for _, key := range keys {
+		value, err := db.Get(key)
 		if err != nil {
 			log.Fatal(err)
 		}
-		positions = append(positions, pos)
-		fmt.Printf("wrote %q at offset %d\n", b, pos)
+		fmt.Printf("%s = %s\n", key, value)
 	}
 
-	for i, pos := range positions {
-		buf := make([]byte, len(blobs[i]))
-		if err := seg.ReadAt(buf, pos); err != nil {
-			log.Fatal(err)
-		}
-		fmt.Printf("read at offset %d: %q\n", pos, buf)
+	// if err := db.Delete("status"); err != nil {
+	// 	log.Fatal(err)
+	// }
+	// keys, err = db.Keys()
+	// if err != nil {
+	// 	log.Fatal(err)
+	// }
+	// fmt.Printf("after delete: %v\n", keys)
+
+	if err := db.Close(); err != nil {
+		log.Fatal(err)
 	}
 }

@@ -93,10 +93,10 @@ type Keg struct {
 
 ### Locking
 
-* `Get` and `Fold` take `mu.RLock`. `Put`, `Delete`, `Sync`, `Merge`, and `Close` take `mu.Lock`.
+* `Get` and `Keys` take `mu.RLock`. `Put`, `Delete`, `Sync`, `Merge`, and `Close` take `mu.Lock`.
 * `Merge` is exclusive, so a caller never observes a half-updated `KeyDir`. This does not replace the rename-before-delete cutover order, which is for crash safety.
 * `Segment` and `KeyDir` have no locks of their own; the DB mutex covers all access to them. Immutable segments stay read-only.
-* `Fold` holds `RLock` for the whole callback. Callbacks must not call back into the DB, because the lock is not reentrant.
+* `Keys` returns a point-in-time snapshot. A later `Get` may return `ErrKeyNotFound` if a concurrent delete removed the key.
 * `syscall.Flock` on `dir/LOCK` uses `LOCK_EX|LOCK_NB`; a second process gets `ErrLocked` instead of blocking. The fd is held for the DB lifetime and released in `Close`.
 * All public methods check `closed` and return `ErrDBClosed` after `Close`.
 
@@ -130,9 +130,9 @@ type Keg struct {
 4. Read `KeySize + ValSize` payload via `segment.ReadAt(payloadBuf, int64(entry.RecordPos+20))`.
 5. Recompute CRC32 over header tail + payload; return `ErrCorruptRecord` on mismatch, else return `val`.
 
-### D. Fold, Sync, Close
+### D. Keys, Sync, Close
 
-* `Fold(fn func(key string, value []byte) error) error`: under `RLock`, iterate live `KeyDir` entries, read each value using the same segment/CRC logic as `Get` without re-acquiring the lock, and stop on the first callback error.
+* `Keys() ([]string, error)`: under `RLock`, return a snapshot of live key names. Returns `ErrDBClosed` after `Close` or on a nil receiver.
 * `Sync`: under `Lock`, fsync `active`.
 * `Close`: under `Lock`, set `closed`, fsync and close all segments, release the `Flock`, and close the lock file. Repeated `Close` is a no-op.
 
@@ -168,7 +168,7 @@ Errors: `ErrKeyNotFound`, `ErrCorruptRecord`, `ErrDBClosed`, `ErrLocked`.
 
 1. **Milestone 1 (`record.go`, `record_test.go`, `errors.go`):** Wire encoding/decoding, CRC32 validation, and unit tests for binary round-trips and corruption detection.
 2. **Milestone 2 (`lock.go`, `segment.go`, `keydir.go`):** Directory `Flock`, file segment abstraction (`Write`, `ReadAt`, `Truncate`), and `KeyDir` state tracking.
-3. **Milestone 3 (`keg.go`, `options.go`):** `Open` recovery loop, `Put`, `Get`, `Delete`, `Fold`, `Sync`, `Close`, and the `RWMutex` / `closed` guards.
+3. **Milestone 3 (`keg.go`, `options.go`):** `Open` recovery loop, `Put`, `Get`, `Delete`, `Keys`, `Sync`, `Close`, and the `RWMutex` / `closed` guards.
 4. **Milestone 4 (`merge.go`):** Compaction algorithm, `.hint` file emission (also on rotation), and rename-first cutover.
 5. **Milestone 5 (`keg_test.go`):** End-to-end tests covering segment rollover, compaction space reclamation, hint-file fast boot, simulated crash/torn-write recovery, a crash during merge cutover, and a small concurrent `Get`/`Put` test for the mutex.
 
