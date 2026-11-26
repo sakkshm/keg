@@ -10,19 +10,31 @@ keg/
 |-- main.go
 |-- pkg/keg/
 |   |-- keg.go
+|   |-- hint.go
+|   |-- merge.go
 |   |-- options.go
 |   |-- errors.go
-|   `-- keg_test.go
+|   |-- keg_test.go
+|   |-- hint_test.go
+|   |-- merge_test.go
+|   |-- recover_test.go
+|   `-- scan_test.go
 `-- internal/
     |-- codec/
     |   |-- record.go
     |   `-- record_test.go
+    |-- err/
+    |   `-- errors.go
     |-- index/
-    |   `-- keydir.go
+    |   |-- keydir.go
+    |   `-- keydir_test.go
     `-- storage/
         |-- lock.go
+        |-- lock_test.go
         |-- segment.go
-        `-- merge.go
+        |-- segment_test.go
+        |-- hint.go
+        `-- hint_test.go
 ```
 
 ## 2. On-Disk Storage Layout
@@ -72,22 +84,22 @@ Fixed 28-byte header followed by variable-length key (includes CRC32 for strict 
 
 ```go
 type KeyEntry struct {
-    FileID    uint32
-    ValSize   uint32
-    RecordPos uint64 // Points to record start so Get() can verify full-record CRC32
-    Timestamp uint64
+    FileID     uint32
+    ValSize    uint32
+    RecordPosn uint64 // Points to record start so Get() can verify full-record CRC32
+    Timestamp  uint64
 }
 
 type Keg struct {
-    mu         sync.RWMutex
-    dir        string
-    lockFile   *os.File
-    keyDir     map[string]KeyEntry
-    active     *Segment
-    immutable  map[uint32]*Segment
-    nextFileID uint32
-    opts       Options
-    closed     bool
+    mu        sync.RWMutex
+    dir       string
+    opts      Options
+    lock      *storage.DirLock
+    keyDir    *index.KeyDir
+    active    *storage.Segment
+    immutable map[uint32]*storage.Segment
+    nextID    uint32
+    closed    bool
 }
 ```
 
@@ -107,8 +119,8 @@ type Keg struct {
 1. Acquire exclusive non-blocking `syscall.Flock` on `dir/LOCK`. Keep the fd open; return `ErrLocked` if another process holds it.
 2. Delete stale `merge_*.data` and `merge_*.hint` files. List and sort all remaining `*.data` files numerically by `FileID`.
 3. For each `FileID` from oldest to newest:
-   * **Fast Path:** If `<FileID>.hint` exists, read it sequentially and verify hint CRC32. Upsert `KeyEntry` into `KeyDir`. Always fall back to the `.data` scan on a CRC mismatch or if `RecordPos+20+KeySize+ValSize` exceeds the `.data` file size.
-   * **Slow Path:** Stream `.data` sequentially from offset `0`. Verify record CRC32. `io.EOF` at the tail is a clean end; a partial `io.ErrUnexpectedEOF` or a CRC mismatch truncates the file back to `lastGoodOffset` and stops scanning that file. If the file has a `.hint`, delete it, since it may point past the new EOF. A mismatch in the middle of a file also discards everything after it; that is accepted for an append-only log.
+   * **Fast Path:** If `<FileID>.hint` exists, read all hint records and verify each CRC32. For each hint, `valueBytes` is `0` for tombstones (`ValSize == 0xFFFFFFFF`) and `ValSize` otherwise; require `RecordPosn + 20 + KeySize + valueBytes <= dataSize` and require the largest computed end to equal `dataSize` exactly. Any CRC mismatch, out-of-range hint, or data size mismatch falls back to a full `.data` scan.
+   * **Slow Path:** Stream `.data` sequentially from offset `0`. Verify record CRC32. A short tail or a CRC mismatch truncates the file back to `lastGoodOffset`, then stops scanning that file. A mismatch in the middle of a file also discards everything after it; that is accepted for an append-only log. Delete any `.hint` whose validation failed, since it may point past the new EOF or into discarded bytes.
    * Upsert live keys into `KeyDir`, and `delete(KeyDir, key)` when encountering a tombstone (`ValSize == 0xFFFFFFFF`).
 4. Open all older segments as read-only (`os.O_RDONLY`) in `immutable map[uint32]*Segment`.
 5. Open the highest `FileID` (or `00000001.data` if empty) with `os.O_CREATE|os.O_RDWR|os.O_APPEND` as `active *Segment`. Set `active.offset` to the `lastGoodOffset` from step 3 (or the file size if no truncation occurred), so new writes are not appended after torn bytes.
@@ -117,7 +129,7 @@ type Keg struct {
 
 1. Serialize record (`ValSize = uint32(len(val))` for `Put`; `ValSize = math.MaxUint32` for `Delete`).
 2. Check if `active.offset + uint64(len(encoded)) > opts.MaxSegmentSize`.
-   * If exceeded: `active.Sync()`, reopen as read-only in `immutable[active.id]`, emit `<active.id>.hint`, and open `active.id + 1` as new `active`.
+   * If exceeded: truncate any dirty tail, `active.Sync()`, emit `<active.id>.hint`, move the old handle into `immutable[active.id]`, and open `active.id + 1` as new `active`.
    * A single record larger than `MaxSegmentSize` rotates first and is then written anyway; the file may exceed the limit. This is a `shortcut:` in code, to be revisited only if very large values become common.
 3. Write `encoded` to `active` at `recordPos := active.offset`. If `opts.SyncOnPut`, call `active.Sync()`.
 4. Update `KeyDir`: set `KeyEntry` on `Put`, or `delete(KeyDir, key)` on `Delete`.
@@ -126,9 +138,8 @@ type Keg struct {
 
 1. Under `RLock`, look up `entry, ok := keyDir[key]`. Return `ErrKeyNotFound` if missing.
 2. Select target `*Segment` (`active` if `entry.FileID == active.id`, else `immutable[entry.FileID]`).
-3. Read 20-byte header via `segment.ReadAt(hdrBuf, int64(entry.RecordPos))`.
-4. Read `KeySize + ValSize` payload via `segment.ReadAt(payloadBuf, int64(entry.RecordPos+20))`.
-5. Recompute CRC32 over header tail + payload; return `ErrCorruptRecord` on mismatch, else return `val`.
+3. Read the full record once via `segment.ReadAt` at `entry.RecordPosn`; use `ValSize == 0xFFFFFFFF` to skip the value bytes for tombstones.
+4. Decode and verify CRC32 over header tail + key + value; return `ErrCorruptRecord` on mismatch or key mismatch, else return `val`.
 
 ### D. Keys, Sync, Close
 
@@ -139,19 +150,19 @@ type Keg struct {
 ### E. Compaction (`Merge`)
 
 1. Under `Lock`, if `len(immutable) == 0`, return immediately (never compact the active segment).
-2. Snapshot sorted list of immutable `FileID`s to merge (`mergeIDs`).
-3. Create temporary merge segments (`merge_00000001.data` + `merge_00000001.hint`, rolling over at `MaxSegmentSize`) reusing IDs from `mergeIDs`. If output would need more files than `mergeIDs`, delete the temporary files and abort without touching the originals; for normal records output bytes are never greater than input bytes, so this should not happen.
-4. Iterate through each segment in `mergeIDs` in ascending order:
-   * For each valid, non-tombstone record: check `cur, exists := keyDir[key]`.
-   * **Liveness Check:** Keep the record if and only if `exists && cur.FileID == seg.id && cur.RecordPos == recordPos`.
-   * Write surviving record to the current merge `.data` file and its pointer to the merge `.hint` file.
-5. `Sync()` all new merge `.data` and `.hint` files.
-6. **Atomic Cutover:**
-   * `os.Rename()` `merge_XXXXXXXX.{data,hint}` to the final `XXXXXXXX.{data,hint}` names. POSIX rename atomically replaces an existing file. Never remove an old file before its replacement has been renamed.
-   * Update `KeyDir` entries to point to their new `(newFileID, newRecordPos)`.
-   * Close and `os.Remove()` leftover old `.data` and `.hint` files for `mergeIDs` that produced no merge output (for example old `3.*`).
-   * Register the new segments in `immutable`.
-   * A crash after a partial rename leaves some old copies in place. They contain the same values and replay order (`1 < 2 < 3 < active`) keeps the newest copy, so recovery is correct.
+2. Snapshot and sort the immutable `FileID`s oldest to newest. Reuse those IDs for output so merged IDs stay below the active ID.
+3. Create temporary output files (`merge_XXXXXXXX.data` and `merge_XXXXXXXX.hint`, rolling over at `MaxSegmentSize`). If output would need more files than input IDs, delete the temporary files and return `ErrMergeTooLarge` without touching the originals.
+4. Iterate through each segment in ascending ID order:
+   * Skip tombstones. Older segments are gone, so there is no old value left to hide.
+   * **Liveness Check:** Keep a non-tombstone record only if `KeyDir[key]` exists and both `FileID` and `RecordPosn` match this exact record. Checking the position is required because one segment can hold several versions of the same key.
+   * Write each survivor to the current merge `.data` file and record its future `KeyDir` entry. Hints are generated by rescanning the finished segment, not written during the scan.
+5. `Sync()` each merge `.data` file, write its `.hint`, and close it.
+6. **Cutover:**
+   * Rename `merge_XXXXXXXX.data` and `merge_XXXXXXXX.hint` to the final names. POSIX rename atomically replaces an existing file. Never remove an old file before its replacement has been renamed.
+   * Update `KeyDir` entries to point at the new `(FileID, RecordPosn)`.
+   * Close old immutable handles and remove original `.data`/`.hint` files for IDs that produced no output.
+   * Reopen the merged files read-only and register them in `immutable`.
+   * Temporary files are deleted on any failure before cutover. `Open` also deletes leftover `merge_*` files. A crash after a partial rename leaves some old copies in place; replay order (`1 < 2 < 3 < active`) keeps the newest copy, so recovery is correct.
 
 ## 5. Options and Errors
 
@@ -159,18 +170,19 @@ type Keg struct {
 type Options struct {
     MaxSegmentSize uint64 // default 64 << 20
     SyncOnPut      bool   // default false
+    Dir            string // default "data"
 }
 ```
 
-Errors: `ErrKeyNotFound`, `ErrCorruptRecord`, `ErrDBClosed`, `ErrLocked`.
+Errors: `ErrKeyNotFound`, `ErrCorruptRecord`, `ErrChecksumMismatch`, `ErrRecordTooSmall`, `ErrRecordTooLarge`, `ErrDBClosed`, `ErrLocked`, `ErrMergeTooLarge`, plus storage errors such as `ErrImmutableSegment`, `ErrSegmentClosed`, and `ErrSegmentNotFound`.
 
 ## 6. Build Sequence (5 Milestones)
 
 1. **Milestone 1 (`record.go`, `record_test.go`, `errors.go`):** Wire encoding/decoding, CRC32 validation, and unit tests for binary round-trips and corruption detection.
 2. **Milestone 2 (`lock.go`, `segment.go`, `keydir.go`):** Directory `Flock`, file segment abstraction (`Write`, `ReadAt`, `Truncate`), and `KeyDir` state tracking.
 3. **Milestone 3 (`keg.go`, `options.go`):** `Open` recovery loop, `Put`, `Get`, `Delete`, `Keys`, `Sync`, `Close`, and the `RWMutex` / `closed` guards.
-4. **Milestone 4 (`merge.go`):** Compaction algorithm, `.hint` file emission (also on rotation), and rename-first cutover.
-5. **Milestone 5 (`keg_test.go`):** End-to-end tests covering segment rollover, compaction space reclamation, hint-file fast boot, simulated crash/torn-write recovery, a crash during merge cutover, and a small concurrent `Get`/`Put` test for the mutex.
+4. **Milestone 4 (`hint.go`, `merge.go`):** Hint records and fast-path recovery with data-scan fallback, hint emission on rotation, read-only immutable segments, compaction algorithm, and rename-first cutover. Tests cover hints, recovery, scanning, merge, and cleanup of leftover `merge_*` files.
+5. **Milestone 5 (`keg_test.go`):** Further end-to-end coverage such as a crash during merge cutover and a small concurrent `Get`/`Put` test for the mutex.
 
 ## 7. Decision Record
 
