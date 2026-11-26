@@ -23,6 +23,10 @@ func getNameFromFileID(fileID uint32) string {
 	return fmt.Sprintf("%08d.data", fileID)
 }
 
+func getMergeNameFromFileID(fileID uint32) string {
+	return fmt.Sprintf("merge_%08d.data", fileID)
+}
+
 func openSegment(dir string, id uint32, readonly bool) (*Segment, error) {
 	path := filepath.Join(dir, getNameFromFileID(id))
 
@@ -186,4 +190,41 @@ func (s *Segment) GetOffset() uint64 {
 		return 0
 	}
 	return s.offset
+}
+
+func OpenMergeSegment(dir string, id uint32) (*Segment, error) {
+	path := filepath.Join(dir, getMergeNameFromFileID(id))
+
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+
+	return &Segment{
+		fileID: id,
+		path:   path,
+		file:   f,
+		offset: uint64(info.Size()),
+	}, nil
+}
+
+func RemoveSegment(dir string, id uint32) error {
+	return os.Remove(filepath.Join(dir, getNameFromFileID(id)))
+}
+
+func RemoveMergeSegment(dir string, id uint32) error {
+	return os.Remove(filepath.Join(dir, getMergeNameFromFileID(id)))
+}
+
+func RenameMergeSegment(dir string, id uint32) error {
+	return os.Rename(
+		filepath.Join(dir, getMergeNameFromFileID(id)),
+		filepath.Join(dir, getNameFromFileID(id)),
+	)
 }
