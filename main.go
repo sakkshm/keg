@@ -40,6 +40,12 @@ func main() {
 		fmt.Println(entry.Name())
 	}
 
+	// Compaction is caller-controlled; call it when the DB is idle.
+	if err := db.Merge(); err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("merged")
+
 	keys, err := db.Keys()
 	if err != nil {
 		log.Fatal(err)
