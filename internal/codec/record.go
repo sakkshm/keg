@@ -9,13 +9,6 @@ import (
 	kegError "github.com/sakkshm/keg/internal/err"
 )
 
-type Header struct {
-	Checksum  uint32
-	Timestamp uint64
-	KeySize   uint32
-	ValSize   uint32
-}
-
 var (
 	HeaderSize              = binary.Size(Header{})
 	ChecksumSize            = binary.Size(Header{}.Checksum)
@@ -23,6 +16,13 @@ var (
 	RecordPosnSize          = binary.Size(HintRecord{}.RecordPosn)
 	TombstoneValSize uint32 = math.MaxUint32
 )
+
+type Header struct {
+	Checksum  uint32
+	Timestamp uint64
+	KeySize   uint32
+	ValSize   uint32
+}
 
 type DataRecord struct {
 	Header Header
@@ -130,7 +130,6 @@ func (hr *HintRecord) Encode() ([]byte, error) {
 
 	hdr := hr.Header
 	hdr.KeySize = uint32(len(hr.Key))
-	hdr.ValSize = 0 // ValSize for HintRecord is always 0
 
 	var buf bytes.Buffer
 	buf.Grow(HeaderSize + RecordPosnSize + len(hr.Key))
@@ -162,10 +161,6 @@ func (hr *HintRecord) Decode(rec []byte) (int, error) {
 		return 0, kegError.ErrCorruptRecord
 	}
 
-	if hr.Header.ValSize != 0 {
-		return 0, kegError.ErrCorruptRecord
-	}
-
 	totalSize := minSize + uint64(hr.Header.KeySize)
 	if uint64(len(rec)) < totalSize {
 		return 0, kegError.ErrRecordTooSmall
@@ -185,4 +180,12 @@ func (hr *HintRecord) Decode(rec []byte) (int, error) {
 	hr.Key = string(rec[keyStart:totalSize])
 
 	return int(totalSize), nil
+}
+
+func (hr *HintRecord) MarkTombstone() {
+	hr.Header.ValSize = TombstoneValSize
+}
+
+func (hr *HintRecord) IsTombstone() bool {
+	return hr.Header.ValSize == TombstoneValSize
 }

@@ -192,13 +192,42 @@ func TestHintRecordRoundTrip(t *testing.T) {
 	if out.Header.Timestamp != 42 {
 		t.Fatalf("timestamp = %d, want 42", out.Header.Timestamp)
 	}
-	if out.Header.ValSize != 0 {
-		t.Fatalf("header.valsize = %d, want 0", out.Header.ValSize)
+	if out.Header.ValSize != 99 {
+		t.Fatalf("header.valsize = %d, want 99", out.Header.ValSize)
 	}
 
 	// Posn must be little-endian right after the header.
 	if got := binary.LittleEndian.Uint64(raw[codec.HeaderSize : codec.HeaderSize+8]); got != 987654321 {
 		t.Fatalf("posn bytes = %d, want 987654321", got)
+	}
+}
+
+func TestHintRecordTombstoneRoundTrip(t *testing.T) {
+	in := &codec.HintRecord{RecordPosn: 123, Key: "gone"}
+	in.Header.Timestamp = 7
+	in.MarkTombstone()
+
+	raw, err := in.Encode()
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+
+	var out codec.HintRecord
+	n, err := out.Decode(raw)
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if n != len(raw) {
+		t.Fatalf("decoded size = %d, want %d", n, len(raw))
+	}
+	if out.Key != "gone" || out.RecordPosn != 123 {
+		t.Fatalf("got (%q,%d)", out.Key, out.RecordPosn)
+	}
+	if out.Header.Timestamp != 7 {
+		t.Fatalf("timestamp = %d, want 7", out.Header.Timestamp)
+	}
+	if !out.IsTombstone() {
+		t.Fatalf("decoded hint is not a tombstone: valsize = %d", out.Header.ValSize)
 	}
 }
 
@@ -224,12 +253,12 @@ func TestHintRecordDecodeErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("nonzero valsize rejected", func(t *testing.T) {
+	t.Run("tampered valsize byte", func(t *testing.T) {
 		bad := bytes.Clone(raw)
-		binary.LittleEndian.PutUint32(bad[16:20], 99)
+		binary.LittleEndian.PutUint32(bad[16:20], 100)
 		var out codec.HintRecord
-		if _, err := out.Decode(bad); !isErr(err, errors.ErrCorruptRecord) {
-			t.Fatalf("got %v, want ErrCorruptRecord", err)
+		if _, err := out.Decode(bad); !isErr(err, errors.ErrChecksumMismatch) {
+			t.Fatalf("got %v, want ErrChecksumMismatch", err)
 		}
 	})
 
