@@ -98,7 +98,7 @@ func (db *Keg) recover() (err error) {
 		}
 	}
 
-	// List and sort .data files (hint files later on)
+	// List and sort .data files
 	entries, err := os.ReadDir(db.dir)
 	if err != nil {
 		return err
@@ -134,6 +134,20 @@ func (db *Keg) recover() (err error) {
 
 		opened[id] = seg
 
+		dataSize := seg.GetOffset()
+		hints, hintErr := readHints(db.dir, id, dataSize)
+		if hintErr == nil {
+			for _, hint := range hints {
+				applyHint(db.keyDir, id, hint)
+			}
+			continue
+		}
+		if !errors.Is(hintErr, os.ErrNotExist) {
+			if err := storage.RemoveHint(db.dir, id); err != nil {
+				return err
+			}
+		}
+
 		good, dirty, scanErr := scanSegment(seg, db.keyDir)
 		if scanErr != nil {
 			return scanErr
@@ -158,18 +172,28 @@ func (db *Keg) recover() (err error) {
 	}
 
 	maxID := ids[len(ids)-1]
+	// reopen old segments as immutable
 	for _, id := range ids[:len(ids)-1] {
-		db.immutable[id] = opened[id]
+		seg := opened[id]
+		if err := seg.Close(); err != nil {
+			return err
+		}
+		delete(opened, id)
+
+		old, err := storage.OpenOldSegment(db.dir, id)
+		if err != nil {
+			return err
+		}
+		opened[id] = old
+		db.immutable[id] = old
 	}
 	db.active = opened[maxID]
 	db.nextID = maxID + 1
 	return nil
 }
 
-// scanSegment populates the keydir from a segemnt and
-// returns the last good offset and whether the tail is dirty,
-// and any read error.
-func scanSegment(seg *storage.Segment, kd *index.KeyDir) (uint64, bool, error) {
+// iterates over each record in a segment and executes fn
+func forEachRecord(seg *storage.Segment, fn func(pos uint64, rec codec.DataRecord, size uint64) error) (uint64, bool, error) {
 	size := seg.GetOffset()
 	var pos uint64
 	for pos < size {
@@ -209,9 +233,25 @@ func scanSegment(seg *storage.Segment, kd *index.KeyDir) (uint64, bool, error) {
 			return pos, true, nil
 		}
 
-		// populate the keydir
+		next := pos + total
+		if err := fn(pos, rec, total); err != nil {
+			return next, false, err
+		}
+
+		pos = next
+	}
+
+	return pos, false, nil
+}
+
+// scanSegment populates the keydir from a segemnt and
+// returns the last good offset and whether the tail is dirty,
+// and any read error.
+func scanSegment(seg *storage.Segment, kd *index.KeyDir) (uint64, bool, error) {
+	return forEachRecord(seg, func(pos uint64, rec codec.DataRecord, _ uint64) error {
 		if rec.IsTombstone() {
 			kd.Delete(rec.Key)
+			return nil
 		} else {
 			kd.Put(rec.Key, index.KeyEntry{
 				FileID:     seg.GetFileID(),
@@ -219,12 +259,17 @@ func scanSegment(seg *storage.Segment, kd *index.KeyDir) (uint64, bool, error) {
 				ValSize:    rec.Header.ValSize,
 				Timestamp:  rec.Header.Timestamp,
 			})
+			return nil
 		}
+	})
+}
 
-		pos += total
+func hintFrom(pos uint64, rec codec.DataRecord) codec.HintRecord {
+	return codec.HintRecord{
+		Header:     rec.Header,
+		RecordPosn: pos,
+		Key:        rec.Key,
 	}
-
-	return pos, false, nil
 }
 
 func (db *Keg) maybeRotate(n uint64) error {
@@ -234,6 +279,24 @@ func (db *Keg) maybeRotate(n uint64) error {
 
 	// if size is more than maxSegmentSize
 	if err := db.active.Sync(); err != nil {
+		return err
+	}
+
+	// truncate file to reject trails
+	good, dirty, err := forEachRecord(db.active, func(uint64, codec.DataRecord, uint64) error {
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if dirty {
+		if err := db.active.Truncate(good); err != nil {
+			return err
+		}
+	}
+
+	// write hints for segment file
+	if err := writeHintsForSegment(db.dir, db.active, false); err != nil {
 		return err
 	}
 

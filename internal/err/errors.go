@@ -3,7 +3,8 @@ package errors
 import "errors"
 
 var (
-	ErrDBClosed = errors.New("db closed")
+	ErrMergeTooLarge = errors.New("keg: merge output exceeds available segment IDs")
+	ErrDBClosed      = errors.New("keg: db closed")
 
 	ErrKeyNotFound      = errors.New("codec: key not found")
 	ErrCorruptRecord    = errors.New("codec: corrupted records")
