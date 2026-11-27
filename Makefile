@@ -1,4 +1,9 @@
-.PHONY: build run test test-v fmt fuzz bench
+.PHONY: build run test test-v fmt fuzz bench clean
+
+BENCH_PKG ?= ./...
+BENCH_FILTER ?= .
+BENCHTIME ?= 10x
+BENCH_COUNT ?= 1
 
 build:
 	go build -o bin/keg .
@@ -17,10 +22,10 @@ fuzz:
 	go test ./internal/codec/ -fuzz=FuzzHintRecord -fuzztime=15s
 
 bench:
-	go test ./internal/codec/ -run=NONE -bench=. -benchmem
+	go test $(BENCH_PKG) -run '^$$' -bench '$(BENCH_FILTER)' -benchmem -benchtime=$(BENCHTIME) -count=$(BENCH_COUNT)
 
 fmt:
 	gofmt -s -w .
 
-clean: 
+clean:
 	rm -rf bin/
