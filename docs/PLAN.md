@@ -176,13 +176,21 @@ type Options struct {
 
 Errors: `ErrKeyNotFound`, `ErrCorruptRecord`, `ErrChecksumMismatch`, `ErrRecordTooSmall`, `ErrRecordTooLarge`, `ErrDBClosed`, `ErrLocked`, `ErrMergeTooLarge`, plus storage errors such as `ErrImmutableSegment`, `ErrSegmentClosed`, and `ErrSegmentNotFound`.
 
-## 6. Build Sequence (5 Milestones)
+## 6. Build Sequence (6 Milestones)
 
 1. **Milestone 1 (`record.go`, `record_test.go`, `errors.go`):** Wire encoding/decoding, CRC32 validation, and unit tests for binary round-trips and corruption detection.
 2. **Milestone 2 (`lock.go`, `segment.go`, `keydir.go`):** Directory `Flock`, file segment abstraction (`Write`, `ReadAt`, `Truncate`), and `KeyDir` state tracking.
 3. **Milestone 3 (`keg.go`, `options.go`):** `Open` recovery loop, `Put`, `Get`, `Delete`, `Keys`, `Sync`, `Close`, and the `RWMutex` / `closed` guards.
 4. **Milestone 4 (`hint.go`, `merge.go`):** Hint records and fast-path recovery with data-scan fallback, hint emission on rotation, read-only immutable segments, compaction algorithm, and rename-first cutover. Tests cover hints, recovery, scanning, merge, and cleanup of leftover `merge_*` files.
 5. **Milestone 5 (`keg_test.go`):** Further end-to-end coverage such as a crash during merge cutover and a small concurrent `Get`/`Put` test for the mutex.
+6. **Milestone 6 (M6, benchmarking and comparison):** Build the benchmark suite in `pkg/keg/bench_test.go`, record results in `docs/BENCHMARKS.md`, and keep only headline metrics in `README.md`. Learnings from comparing against BarrelDB and other Go KV engines:
+   * Compare like with like. BarrelDB's `DisableSync` benchmark uses one key and a 4KB value. keg's ~98k writes/s number is unique 16B keys; the matching keg case is `SameKey/4KB` at about 95k writes/s.
+   * Reuse encode buffers. BarrelDB takes buffers from a `sync.Pool`; keg allocates a fresh buffer and record bytes in `codec.DataRecord.Encode`.
+   * CRC scope is a tradeoff. BarrelDB checksums only the value and does not verify it on read. keg checksums the full record and verifies it on every `Get`, which costs latency but catches corruption.
+   * The read path dominates read latency. BarrelDB reads the record once and slices the value. keg reads a header, reads the full record, decodes it, verifies CRC32, and copies the value. That explains about 4 us per keg read vs about 1.3 us per BarrelDB read.
+   * Per-write fsync dominates writes. keg is about 217 writes/s with `SyncOnPut=true`; BarrelDB is about 181 writes/s. Optimize the sync-off and batched-sync paths first.
+   * Benchmark samples need context. Use `-count=3` or `-count=5` for decisions, record hardware and filesystem, and quote `BENCH_FILTER` when it contains `|`.
+   * Sources checked: [BarrelDB benchmark](https://raw.githubusercontent.com/mr-karan/barreldb/master/benchmark_test.go), [BarrelDB ops](https://raw.githubusercontent.com/mr-karan/barreldb/master/ops.go), [BarrelDB datafile](https://raw.githubusercontent.com/mr-karan/barreldb/master/internal/datafile/datafile.go).
 
 ## 7. Decision Record
 
