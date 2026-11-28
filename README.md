@@ -127,12 +127,11 @@ Samples recorded on linux/amd64 with an AMD Ryzen 5 5600H, 10 iterations per ben
 
 | What it measures | Recorded result |
 | --- | --- |
-| Writes (fsync per write) | ~217 writes/s |
 | Writes (batched fsync) | ~98,000 writes/s |
-| Reading an existing key | ~4 microseconds (250k reads/s) |
+| Reading an existing key | ~4 μs (250k reads/s) |
 | Listing 100,000 keys: `Keys()` | ~1.4 ms |
 | Opening 1,000 keys: `Open()` | ~6.3 ms |
-| `KeyDir` size for 1,000,000 keys | ~117 bytes/key |
+| `KeyDir` size for 1M keys | ~117 bytes/key |
 
 Per-write fsync dominates writes. Reads are cheap. Hints speed up recovery. Compaction can stall foreground work while it holds the exclusive lock.
 
